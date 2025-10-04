@@ -18,7 +18,6 @@ A dockerized microservices application that analyzes YouTube videos by extractin
 1. **Clone the repository**
    ```bash
    git clone <repository-url>
-   cd hackation
    ```
 
 2. **Set up environment variables**
@@ -28,6 +27,7 @@ A dockerized microservices application that analyzes YouTube videos by extractin
    OPENAI_API_KEY=your_openai_api_key_here
    HF_TOKEN=your_huggingface_token_here
    ```
+   Note your hf token should have accesss to [pyannote/speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1) and [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0)
 
 3. **Run with Docker Compose**
    ```bash
