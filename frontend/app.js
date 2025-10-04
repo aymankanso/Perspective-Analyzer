@@ -13,19 +13,8 @@ const toggleText = document.getElementById('toggleText');
 const toggleIcon = document.getElementById('toggleIcon');
 const errorMessage = document.getElementById('errorMessage');
 const errorText = document.getElementById('errorText');
-const costDisplay = document.getElementById('costDisplay');
-const totalCost = document.getElementById('totalCost');
-const transcriptionCost = document.getElementById('transcriptionCost');
-const analysisCost = document.getElementById('analysisCost');
 const resetGraphBtn = document.getElementById('resetGraphBtn');
 const graphSvg = document.getElementById('graph');
-
-// Cost tracking
-let costs = {
-    transcription: 0,
-    analysis: 0,
-    total: 0
-};
 
 // Event listeners
 analyzeBtn.addEventListener('click', analyzeVideo);
@@ -33,6 +22,12 @@ toggleProgress.addEventListener('click', toggleProgressVisibility);
 resetGraphBtn.addEventListener('click', () => {
     if (window.currentGraphData) {
         renderGraph(window.currentGraphData);
+        // Fit the graph to view after a short delay to let the simulation settle
+        setTimeout(() => {
+            if (window.zoomToFit) {
+                window.zoomToFit();
+            }
+        }, 500);
     }
 });
 
@@ -68,40 +63,6 @@ function toggleProgressVisibility() {
     }
 }
 
-function calculateTranscriptionCost(audioLengthMinutes) {
-    // OpenAI Whisper API: $0.006 per minute
-    return audioLengthMinutes * 0.006;
-}
-
-function calculateAnalysisCost(transcriptLength) {
-    // Estimate tokens: ~750 tokens per 1000 characters for input
-    // GPT-3.5-turbo: $0.0015 per 1K input tokens, $0.002 per 1K output tokens
-    const inputTokens = Math.ceil((transcriptLength / 1000) * 750);
-    const outputTokens = 500; // Estimated for graph generation
-    
-    const inputCost = (inputTokens / 1000) * 0.0015;
-    const outputCost = (outputTokens / 1000) * 0.002;
-    return inputCost + outputCost;
-}
-
-function updateCostDisplay() {
-    costs.total = costs.transcription + costs.analysis;
-    
-    totalCost.textContent = `$${costs.total.toFixed(4)}`;
-    
-    if (costs.transcription > 0) {
-        transcriptionCost.classList.remove('hidden');
-        transcriptionCost.querySelector('span').textContent = `$${costs.transcription.toFixed(4)}`;
-    }
-    
-    if (costs.analysis > 0) {
-        analysisCost.classList.remove('hidden');
-        analysisCost.querySelector('span').textContent = `$${costs.analysis.toFixed(4)}`;
-    }
-    
-    costDisplay.classList.remove('hidden');
-}
-
 function addProgressStep(message, type = 'info') {
     const step = document.createElement('div');
     step.className = 'stream-line text-gray-700';
@@ -127,10 +88,6 @@ function addProgressStep(message, type = 'info') {
 
 function clearProgressSteps() {
     progressSteps.innerHTML = '';
-    costs = { transcription: 0, analysis: 0, total: 0 };
-    costDisplay.classList.add('hidden');
-    transcriptionCost.classList.add('hidden');
-    analysisCost.classList.add('hidden');
 }
 
 async function analyzeVideo() {
@@ -150,6 +107,9 @@ async function analyzeVideo() {
     // Show loading, hide error
     loadingIndicator.classList.remove('hidden');
     progressSection.classList.remove('hidden');
+    progressSteps.classList.remove('hidden'); // Show progress steps automatically
+    toggleText.textContent = 'Hide Processing Details';
+    toggleIcon.classList.remove('rotate-180');
     errorMessage.classList.add('hidden');
     analyzeBtn.disabled = true;
     btnText.textContent = 'Analyzing...';
@@ -203,15 +163,6 @@ async function analyzeVideo() {
                                     }
                                 } else if (data.type === 'complete') {
                                     addProgressStep('Analysis completed successfully!', 'success');
-                                    
-                                    // Calculate costs
-                                    if (usedWhisperAPI) {
-                                        // Estimate video length from transcript (avg speaking rate: 150 words/min)
-                                        const estimatedMinutes = Math.ceil((transcriptLength || 3000) / 150 / 60);
-                                        costs.transcription = calculateTranscriptionCost(Math.max(estimatedMinutes, 2));
-                                    }
-                                    costs.analysis = calculateAnalysisCost(transcriptLength || 3000);
-                                    updateCostDisplay();
                                     
                                     // Handle graph rendering or error
                                     if (data.graph) {
@@ -296,6 +247,60 @@ function renderGraph(graphData) {
         .attr('width', width)
         .attr('height', height);
     
+    // Create a group for zoom/pan
+    const g = svg.append('g');
+    
+    // Add zoom behavior
+    const zoom = d3.zoom()
+        .scaleExtent([0.1, 4])
+        .on('zoom', (event) => {
+            g.attr('transform', event.transform);
+        })
+        .filter(function(event) {
+            // Allow zoom on wheel, but not on drag if over a node/link
+            return event.type !== 'mousedown' || event.target === this;
+        });
+    
+    svg.call(zoom);
+    
+    // Function to fit graph to view
+    window.zoomToFit = function() {
+        if (!graphData.nodes || graphData.nodes.length === 0) return;
+        
+        // Calculate bounds of all nodes
+        const padding = 50;
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        
+        graphData.nodes.forEach(node => {
+            if (node.x < minX) minX = node.x;
+            if (node.y < minY) minY = node.y;
+            if (node.x > maxX) maxX = node.x;
+            if (node.y > maxY) maxY = node.y;
+        });
+        
+        const boundsWidth = maxX - minX;
+        const boundsHeight = maxY - minY;
+        
+        // Calculate scale to fit
+        const scale = Math.min(
+            (width - padding * 2) / boundsWidth,
+            (height - padding * 2) / boundsHeight,
+            1 // Don't zoom in more than 100%
+        );
+        
+        // Calculate translation to center
+        const translateX = (width - boundsWidth * scale) / 2 - minX * scale;
+        const translateY = (height - boundsHeight * scale) / 2 - minY * scale;
+        
+        // Apply transform with animation
+        svg.transition()
+            .duration(750)
+            .call(
+                zoom.transform,
+                d3.zoomIdentity.translate(translateX, translateY).scale(scale)
+            );
+    };
+    
     // Create tooltip div for custom tooltips
     let tooltip = d3.select('#graphContainer').select('.graph-tooltip');
     if (tooltip.empty()) {
@@ -337,8 +342,51 @@ function renderGraph(graphData) {
         .attr('d', 'M0,-5L10,0L0,5')
         .attr('fill', '#9ca3af');
     
-    // Create links
-    const link = svg.append('g')
+    // Create invisible wider links for easier hovering
+    const linkHitArea = g.append('g')
+        .selectAll('line')
+        .data(graphData.links)
+        .enter().append('line')
+        .attr('stroke', 'transparent')
+        .attr('stroke-width', 15)
+        .style('cursor', 'pointer')
+        .on('mouseover', function(event, d) {
+            // Find the corresponding visible link and highlight it
+            const index = graphData.links.indexOf(d);
+            d3.select(link.nodes()[index])
+                .attr('stroke-opacity', 1)
+                .attr('stroke-width', 3.5);
+            
+            // Show link tooltip
+            let linkText = `<strong>${d.label}</strong>`;
+            if (d.label === 'expresses') {
+                const targetNode = graphData.nodes.find(n => n.id === d.target.id || n.id === d.target);
+                if (targetNode && targetNode.sentiment) {
+                    const sentimentColor = targetNode.sentiment === 'positive' ? '#10b981' : 
+                                          targetNode.sentiment === 'negative' ? '#ef4444' : '#9ca3af';
+                    linkText += `<br/><span style="color: ${sentimentColor};">Sentiment: ${targetNode.sentiment}</span>`;
+                }
+            }
+            
+            tooltip.html(linkText)
+                .style('visibility', 'visible');
+        })
+        .on('mousemove', function(event) {
+            const containerRect = document.getElementById('graphContainer').getBoundingClientRect();
+            tooltip
+                .style('top', (event.clientY - containerRect.top + 15) + 'px')
+                .style('left', (event.clientX - containerRect.left + 15) + 'px');
+        })
+        .on('mouseout', function(event, d) {
+            const index = graphData.links.indexOf(d);
+            d3.select(link.nodes()[index])
+                .attr('stroke-opacity', 0.6)
+                .attr('stroke-width', 2.5);
+            tooltip.style('visibility', 'hidden');
+        });
+    
+    // Create visible links
+    const link = g.append('g')
         .selectAll('line')
         .data(graphData.links)
         .enter().append('line')
@@ -356,37 +404,10 @@ function renderGraph(graphData) {
         .attr('stroke-width', 2.5)
         .attr('stroke-opacity', 0.6)
         .attr('marker-end', 'url(#opinion)')
-        .style('cursor', 'pointer')
-        .on('mouseover', function(event, d) {
-            // Highlight link on hover
-            d3.select(this).attr('stroke-opacity', 1).attr('stroke-width', 3.5);
-            
-            // Show link tooltip - get sentiment from target node if it's an opinion
-            let linkText = `<strong>${d.label}</strong>`;
-            if (d.label === 'expresses') {
-                const targetNode = graphData.nodes.find(n => n.id === d.target.id || n.id === d.target);
-                if (targetNode && targetNode.sentiment) {
-                    const sentimentColor = targetNode.sentiment === 'positive' ? '#10b981' : 
-                                          targetNode.sentiment === 'negative' ? '#ef4444' : '#9ca3af';
-                    linkText += `<br/><span style="color: ${sentimentColor};">Sentiment: ${targetNode.sentiment}</span>`;
-                }
-            }
-            
-            tooltip.html(linkText)
-                .style('visibility', 'visible');
-        })
-        .on('mousemove', function(event) {
-            tooltip
-                .style('top', (event.pageY - 10) + 'px')
-                .style('left', (event.pageX + 10) + 'px');
-        })
-        .on('mouseout', function() {
-            d3.select(this).attr('stroke-opacity', 0.6).attr('stroke-width', 2.5);
-            tooltip.style('visibility', 'hidden');
-        });
+        .style('pointer-events', 'none'); // Disable pointer events on visible links since hit area handles it
     
     // Create link labels
-    const linkLabel = svg.append('g')
+    const linkLabel = g.append('g')
         .selectAll('text')
         .data(graphData.links)
         .enter().append('text')
@@ -396,7 +417,7 @@ function renderGraph(graphData) {
         .text(d => d.label || '');
     
     // Create nodes
-    const node = svg.append('g')
+    const node = g.append('g')
         .selectAll('circle')
         .data(graphData.nodes)
         .enter().append('circle')
@@ -433,9 +454,10 @@ function renderGraph(graphData) {
                 .style('visibility', 'visible');
         })
         .on('mousemove', function(event) {
+            const containerRect = document.getElementById('graphContainer').getBoundingClientRect();
             tooltip
-                .style('top', (event.pageY - 10) + 'px')
-                .style('left', (event.pageX + 10) + 'px');
+                .style('top', (event.clientY - containerRect.top + 15) + 'px')
+                .style('left', (event.clientX - containerRect.left + 15) + 'px');
         })
         .on('mouseout', function() {
             tooltip.style('visibility', 'hidden');
@@ -450,7 +472,7 @@ function renderGraph(graphData) {
     //     .text(d => `${d.label}\n(${d.type}${d.sentiment ? ', ' + d.sentiment : ''})`);
     
     // Add labels
-    const label = svg.append('g')
+    const label = g.append('g')
         .selectAll('text')
         .data(graphData.nodes)
         .enter().append('text')
@@ -464,6 +486,19 @@ function renderGraph(graphData) {
     
     // Update positions on each tick
     simulation.on('tick', () => {
+        // Constrain nodes to stay within bounds with padding
+        const padding = 50;
+        graphData.nodes.forEach(node => {
+            node.x = Math.max(padding, Math.min(width - padding, node.x));
+            node.y = Math.max(padding, Math.min(height - padding, node.y));
+        });
+        
+        linkHitArea
+            .attr('x1', d => d.source.x)
+            .attr('y1', d => d.source.y)
+            .attr('x2', d => d.target.x)
+            .attr('y2', d => d.target.y);
+        
         link
             .attr('x1', d => d.source.x)
             .attr('y1', d => d.source.y)
@@ -481,6 +516,15 @@ function renderGraph(graphData) {
         label
             .attr('x', d => d.x)
             .attr('y', d => d.y);
+    });
+    
+    // Auto-fit graph to view after simulation settles
+    simulation.on('end', () => {
+        setTimeout(() => {
+            if (window.zoomToFit) {
+                window.zoomToFit();
+            }
+        }, 100);
     });
     
     // Drag functions
